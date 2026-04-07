@@ -42,18 +42,28 @@ const register = async (req, res) => {
 const login = async (req, res) => {
   const { email, password } = req.body;
 
+  console.log(`\n🟡 [BACKEND] Intento de login recibido para: ${email}`);
+
   try {
     const user = await db.query('SELECT * FROM users WHERE email = $1', [email]);
 
     if (user.rows.length === 0) {
+      
+      console.log(`🔴 [BACKEND] Error: El correo ${email} no existe en la BD.`);
+
       return res.status(400).json({ error: 'Credenciales inválidas' });
     }
 
     const validPassword = await bcrypt.compare(password, user.rows[0].password_hash);
 
     if (!validPassword) {
+
+      console.log(`🔴 [BACKEND] Error: Contraseña incorrecta para ${email}.`); // <-- RADAR 3
+
       return res.status(400).json({ error: 'Credenciales inválidas' });
     }
+
+    console.log(`🟢 [BACKEND] Login exitoso para ${email}. Generando Token...`);
 
     const token = jwt.sign({ id: user.rows[0].id }, process.env.JWT_SECRET, {
       expiresIn: '30d',
@@ -71,6 +81,9 @@ const login = async (req, res) => {
       token,
     });
   } catch (error) {
+
+    console.error(`🔴 [BACKEND] Error del servidor en el login:`, error);
+    
     console.error(error);
     res.status(500).json({ error: 'Error en el servidor' });
   }

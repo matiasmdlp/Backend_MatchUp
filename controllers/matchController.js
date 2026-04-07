@@ -290,11 +290,9 @@ const reportResult = async (req, res) => {
     const match = matchQuery.rows[0];
     if (match.status !== 'PENDING_RESULT') return res.status(400).json({ error: 'El partido no está esperando resultados aún.' });
 
-    // Determinar si soy el creador o el retador
     let isCreator = false;
     let isChallenger = false;
 
-    // Verificamos si soy creador (como usuario individual o como capitán de equipo)
     if (match.creator_user_id === myId) {
       isCreator = true;
     } else if (match.creator_team_id) {
@@ -302,7 +300,6 @@ const reportResult = async (req, res) => {
       if (capQuery.rows.length > 0 && capQuery.rows[0].is_captain) isCreator = true;
     }
 
-    // Verificamos si soy retador
     if (match.challenger_user_id === myId) {
       isChallenger = true;
     } else if (match.challenger_team_id) {
@@ -312,7 +309,6 @@ const reportResult = async (req, res) => {
 
     if (!isCreator && !isChallenger) return res.status(403).json({ error: 'No tienes permiso para reportar este partido.' });
 
-    // 1. GUARDAR MI REPORTE
     if (isCreator) {
       await db.query(
         `UPDATE matches SET creator_reported_winner = $1, creator_reported_attendance = $2 WHERE id = $3`,
@@ -327,23 +323,18 @@ const reportResult = async (req, res) => {
       match.challenger_reported_winner = reported_winner;
     }
 
-    // 2. ¿HAY CONSENSO? (Si ambos ya reportaron y coinciden)
     if (match.creator_reported_winner && match.challenger_reported_winner) {
       if (match.creator_reported_winner === match.challenger_reported_winner) {
         
-        // ¡CERRAR EL PARTIDO!
         await db.query(`UPDATE matches SET status = 'FINISHED' WHERE id = $1`, [matchId]);
 
-        // ==========================================
-        // LÓGICA DE ELO Y KARMA (Simplificada por ahora)
-        // ==========================================
+
         const PUNTOS_GANAR = 15;
         const PUNTOS_PERDER = -10;
         
         let creatorEloChange = reported_winner === 'CREATOR' ? PUNTOS_GANAR : (reported_winner === 'CHALLENGER' ? PUNTOS_PERDER : 0);
         let challengerEloChange = reported_winner === 'CHALLENGER' ? PUNTOS_GANAR : (reported_winner === 'CREATOR' ? PUNTOS_PERDER : 0);
 
-        // Si es equipo, actualizar ELO del equipo, si no, del usuario
         if (match.creator_team_id) {
           await db.query(`UPDATE teams SET elo_rating = elo_rating + $1 WHERE id = $2`, [creatorEloChange, match.creator_team_id]);
           await db.query(`UPDATE teams SET elo_rating = elo_rating + $1 WHERE id = $2`, [challengerEloChange, match.challenger_team_id]);
@@ -355,8 +346,6 @@ const reportResult = async (req, res) => {
         return res.status(200).json({ message: 'Ambos coincidieron. Partido Finalizado y ELO actualizado.' });
 
       } else {
-        // Disputa (Reportaron distinto)
-        // Por ahora lo dejamos en PENDING_RESULT, luego podrías hacer un panel de admin para resolver disputas
         return res.status(200).json({ message: 'Tu reporte se guardó, pero no coincide con el del rival. Partido en disputa.' });
       }
     }
@@ -369,5 +358,80 @@ const reportResult = async (req, res) => {
   }
 };
 
-// EXPORTARLA JUNTO A LAS DEMÁS:
-module.exports = { createMatch, getMatches, cancelMatch, getMatchDetails, joinMatch, getMyMatches, reportResult };
+// ABANDONAR O EXPULSAR A UN RIVAL DE UN PARTIDO CONFIRMADO (Versión Robusta)
+// ABANDONAR O EXPULSAR A UN RIVAL DE UN PARTIDO CONFIRMADO (Con Logs de Diagnóstico)
+const leaveOrKickMatch = async (req, res) => {
+  const { matchId } = req.params;
+  const myId = req.user.id;
+
+  console.log(`🟡 [BACKEND] Usuario ${myId} intenta abandonar/expulsar en el partido ${matchId}`);
+
+  try {
+    // 1. Buscamos el partido y verificamos quién es este usuario
+    const query = `
+      SELECT 
+        m.status,
+        m.creator_user_id,
+        m.challenger_user_id,
+        m.creator_team_id,
+        m.challenger_team_id,
+        -- ¿Es el creador?
+        (m.creator_user_id = $2 OR EXISTS (
+          SELECT 1 FROM team_members tm WHERE tm.team_id = m.creator_team_id AND tm.user_id = $2
+        )) as is_me_creator,
+        -- ¿Es el retador?
+        (m.challenger_user_id = $2 OR EXISTS (
+          SELECT 1 FROM team_members tm WHERE tm.team_id = m.challenger_team_id AND tm.user_id = $2
+        )) as is_me_challenger
+      FROM matches m
+      WHERE m.id = $1;
+    `;
+    const result = await db.query(query, [matchId, myId]);
+
+    if (result.rows.length === 0) {
+      console.log(`🔴 [BACKEND] Partido ${matchId} no encontrado.`);
+      return res.status(404).json({ error: 'Partido no encontrado.' });
+    }
+    
+    const match = result.rows[0];
+    console.log(`🔵 [BACKEND] Partido encontrado. Estado: ${match.status}. ¿Es Creador? ${match.is_me_creator}. ¿Es Retador? ${match.is_me_challenger}`);
+
+    // 2. Validaciones estrictas
+    if (match.status !== 'CONFIRMED') {
+      console.log(`🔴 [BACKEND] El partido no está CONFIRMED.`);
+      return res.status(400).json({ error: 'Solo puedes salirte de partidos confirmados que aún no se han jugado.' });
+    }
+
+    if (!match.is_me_creator && !match.is_me_challenger) {
+      console.log(`🔴 [BACKEND] Usuario ${myId} no es ni creador ni retador.`);
+      return res.status(403).json({ error: 'No tienes permiso para modificar este partido.' });
+    }
+
+    // 3. Ejecutar la acción: Devolver a WAITING_CHALLENGER y borrar al retador
+    await db.query(
+      `UPDATE matches 
+       SET status = 'WAITING_CHALLENGER', 
+           challenger_user_id = NULL, 
+           challenger_team_id = NULL,
+           challenger_reported_winner = NULL,
+           creator_reported_winner = NULL
+       WHERE id = $1`,
+      [matchId]
+    );
+
+    console.log(`🟢 [BACKEND] Partido devuelto a WAITING_CHALLENGER.`);
+
+    // 4. Borramos el chat viejo para que el nuevo rival empiece de cero
+    await db.query('DELETE FROM match_messages WHERE match_id = $1', [matchId]);
+
+    res.status(200).json({ message: match.is_me_creator ? 'Rival expulsado exitosamente.' : 'Has abandonado el partido exitosamente.' });
+
+  } catch (error) {
+    console.error('🔴 [BACKEND] Error SQL al salir/expulsar:', error);
+    res.status(500).json({ error: 'Error interno del servidor al procesar tu solicitud.' });
+  }
+};
+
+
+module.exports = { createMatch, getMatches, cancelMatch, getMatchDetails, joinMatch, getMyMatches, reportResult, leaveOrKickMatch };
+

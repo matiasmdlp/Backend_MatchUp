@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { createMatch, getMatches, cancelMatch, getMatchDetails, joinMatch, getMyMatches, reportResult} = require('../controllers/matchController');
+const { createMatch, getMatches, cancelMatch, getMatchDetails, joinMatch, getMyMatches, reportResult, leaveOrKickMatch} = require('../controllers/matchController');
 const { protect } = require('../middleware/authMiddleware');
 
 // Ruta protegida para crear un partido
@@ -11,5 +11,6 @@ router.get('/my-matches', protect, getMyMatches);
 router.get('/:matchId', protect, getMatchDetails); 
 router.post('/:matchId/join', protect, joinMatch);
 router.post('/:matchId/report', protect, reportResult);
+router.post('/:matchId/leave', protect, leaveOrKickMatch);
 
 module.exports = router;
