@@ -18,11 +18,13 @@ const io = new Server(server, {
 
 // Middlewares
 app.use(cors({
-  origin: ['http://localhost:3000', '*'], // Permitimos tu web local y cualquier app móvil
+  origin: ['http://localhost:3000', "https://*.tunnelmole.net", '*'], // Permitimos tu web local y cualquier app móvil
   methods: ['GET', 'POST', 'PUT', 'DELETE'],
   credentials: true
 }));
 app.use(express.json());
+
+
 
 // Importar rutas
 const authRoutes = require('./routes/authRoutes');

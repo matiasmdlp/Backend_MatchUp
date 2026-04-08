@@ -12,6 +12,8 @@ const createMatch = async (req, res) => {
     mobility_radius_km 
   } = req.body;
 
+  console.log(`\n🚩 [BACKEND] Hora recibida del Frontend: ${time_start_window}`);  
+
   try {
     if (!sport_format_id || !time_start_window || !latitude || !longitude) {
       return res.status(400).json({ error: 'Faltan datos obligatorios para crear el partido.' });
@@ -48,6 +50,9 @@ const createMatch = async (req, res) => {
     ];
 
     const newMatch = await db.query(query, values);
+
+    console.log(`🚩 [BACKEND] Hora guardada y devuelta por PostgreSQL:`, newMatch.rows[0].time_start_window);
+
     res.status(201).json({ message: '¡Partido creado exitosamente!', match: newMatch.rows[0] });
 
   } catch (error) {
@@ -64,7 +69,7 @@ const getMatchDetails = async (req, res) => {
   try {
     const query = `
       SELECT 
-        m.id, m.status, m.time_start_window, 
+        TO_CHAR(m.time_start_window, 'YYYY-MM-DD"T"HH24:MI') as time_start_window, 
         ST_Y(m.location::geometry) as latitude, ST_X(m.location::geometry) as longitude,
         s.name as sport_name, s.type as sport_type, 
         sf.name as format_name, sf.id as format_id, sf.players_per_team,
@@ -112,7 +117,7 @@ const getMatches = async (req, res) => {
       SELECT 
         m.id, 
         m.status, 
-        m.time_start_window, 
+        TO_CHAR(m.time_start_window, 'YYYY-MM-DD"T"HH24:MI') as time_start_window, 
         ST_Y(m.location::geometry) as latitude, 
         ST_X(m.location::geometry) as longitude,
         s.id as sport_id, s.name as sport_name,
@@ -237,34 +242,62 @@ const joinMatch = async (req, res) => {
 };
 
 // OBTENER MIS PARTIDOS (Historial y Próximos)
+// OBTENER MIS PARTIDOS (Historial y Próximos con Nombres de Rivales)
 const getMyMatches = async (req, res) => {
   const myId = req.user.id;
 
   try {
     const query = `
       SELECT DISTINCT
-        m.id, m.status, m.time_start_window, 
-        s.name as sport_name, sf.name as format_name,
-        (m.creator_user_id = $1) as is_creator
+        m.id, 
+        m.status, 
+        -- Pedimos la fecha original SOLO para que el ORDER BY funcione
+        m.time_start_window as original_date,
+        -- Y pedimos la fecha modificada para el frontend
+        TO_CHAR(m.time_start_window, 'YYYY-MM-DD"T"HH24:MI') as time_start_window, 
+        s.name as sport_name, 
+        sf.name as format_name,
+        
+        (m.creator_user_id = $1 OR EXISTS (
+          SELECT 1 FROM team_members tm WHERE tm.team_id = m.creator_team_id AND tm.user_id = $1
+        )) as is_creator,
+
+        COALESCE(creator_team.name, creator_user.username) as creator_name,
+        COALESCE(challenger_team.name, challenger_user.username) as challenger_name
+
       FROM matches m
       JOIN sport_formats sf ON m.sport_format_id = sf.id
       JOIN sports s ON sf.sport_id = s.id
+      
+      LEFT JOIN users creator_user ON m.creator_user_id = creator_user.id
+      LEFT JOIN teams creator_team ON m.creator_team_id = creator_team.id
+      
+      LEFT JOIN users challenger_user ON m.challenger_user_id = challenger_user.id
+      LEFT JOIN teams challenger_team ON m.challenger_team_id = challenger_team.id
+      
       LEFT JOIN team_members tm_creator ON m.creator_team_id = tm_creator.team_id AND tm_creator.user_id = $1
       LEFT JOIN team_members tm_challenger ON m.challenger_team_id = tm_challenger.team_id AND tm_challenger.user_id = $1
       LEFT JOIN match_attendees ma ON m.id = ma.match_id AND ma.user_id = $1
+      
       WHERE 
         m.creator_user_id = $1 OR 
         m.challenger_user_id = $1 OR 
         tm_creator.user_id IS NOT NULL OR 
         tm_challenger.user_id IS NOT NULL OR
         ma.user_id IS NOT NULL
+        
+      -- AHORA SÍ ORDENAMOS POR LA FECHA CRUDA ORIGINAL
       ORDER BY m.time_start_window ASC;
     `;
 
     const result = await db.query(query, [myId]);
 
-    // Separamos en Próximos (CONFIRMED / WAITING) e Historial (FINISHED / CANCELLED)
-    const upcoming = result.rows.filter(m => m.status === 'CONFIRMED' || m.status === 'WAITING_CHALLENGER' || m.status === 'PENDING_RESULT');
+    // Separamos en Próximos/Activos e Historial
+    const upcoming = result.rows.filter(m => 
+      m.status === 'CONFIRMED' || 
+      m.status === 'WAITING_CHALLENGER' || 
+      m.status === 'PENDING_RESULT'
+    );
     const history = result.rows.filter(m => m.status === 'FINISHED' || m.status === 'CANCELLED');
 
     res.status(200).json({ upcoming, history });
